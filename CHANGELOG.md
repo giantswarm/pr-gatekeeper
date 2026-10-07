@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-* Require the App E2E checks the pipeline selects for the PR: vcluster only for suites that opted in on regular PRs, cloud providers on Release PRs.
+* Require the App E2E checks the pipeline selects for the PR: vcluster only for suites that opted in on regular PRs, cloud providers on Release PRs (`#release#` head branches).
 * Use the most recent check run when a check was rerun, instead of treating it as missing.
 * Suggest `/run app-test-suites` in the App E2E check hints.
 * Correctly check for the require App Test checks for each provider when ./tests/e2e/config.yaml present in repo.

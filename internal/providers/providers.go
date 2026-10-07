@@ -29,7 +29,7 @@ const (
 	SuitesDir = "tests/e2e/suites"
 
 	suiteTestFileSuffix = "_suite_test.go"
-	releaseBranchMarker = "#release#v"
+	releaseBranchMarker = "#release#"
 )
 
 // Source reads files of the repo at the commit under test.
@@ -58,9 +58,11 @@ type Selection struct {
 }
 
 // IsReleaseBranch reports whether the PR head branch belongs to a release PR,
-// i.e. matches `*#release#v*`.
+// i.e. matches `release#*` or `*#release#*`, like every branch the
+// create_release_pr workflow accepts (e.g. `main#release#v1.2.3`,
+// `main#release#patch`, `release#minor`).
 func IsReleaseBranch(branch string) bool {
-	return strings.Contains(branch, releaseBranchMarker)
+	return strings.Contains("#"+branch, releaseBranchMarker)
 }
 
 // LoadSuites finds the test suites of the repo and their apptest config. A suite

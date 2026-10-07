@@ -177,8 +177,12 @@ func TestIsReleaseBranch(t *testing.T) {
 	testCases := map[string]bool{
 		"main#release#v1.2.3":           true,
 		"release-v1.2.x#release#v1.2.3": true,
+		"main#release#patch":            true,
+		"release#minor":                 true,
+		"master#release#major-rc":       true,
 		"feature/release":               false,
 		"release-v1.2.3":                false,
+		"prerelease#minor":              false,
 		"main":                          false,
 	}
 
