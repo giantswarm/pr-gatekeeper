@@ -7,28 +7,21 @@ import (
 	"slices"
 	"strings"
 
-	apptest "github.com/giantswarm/apptest-framework/v5/pkg/config"
-	"k8s.io/apimachinery/pkg/util/yaml"
+	gogithub "github.com/google/go-github/v92/github"
 
 	"github.com/giantswarm/pr-gatekeeper/internal/config"
 	"github.com/giantswarm/pr-gatekeeper/internal/github"
+	"github.com/giantswarm/pr-gatekeeper/internal/providers"
 	"github.com/giantswarm/pr-gatekeeper/internal/results"
 )
 
 const (
-	skipLabel         = "skip/ci"
-	doNotMergeHold    = "do-not-merge/hold"
-	e2eTestConfigFile = "./tests/e2e/config.yaml"
-	// e2eTestSuitesDir holds one directory per test suite, each of which may
-	// carry its own apptest config declaring extra providers.
-	e2eTestSuitesDir   = "tests/e2e/suites"
+	skipLabel          = "skip/ci"
+	doNotMergeHold     = "do-not-merge/hold"
 	appTestCheckPrefix = "App E2E Test Suites"
-	// defaultAppTestProvider matches the `DEFAULT_PROVIDER` default of the
-	// app-test-suites pipeline, used for any apptest config that declares no
-	// providers of its own.
-	defaultAppTestProvider = "capa"
-	generateMCPrefix       = "Generate MC - "
-	releasesRepo           = "releases"
+	generateMCPrefix   = "Generate MC - "
+	conclusionSuccess  = "success"
+	releasesRepo       = "releases"
 )
 
 // releaseProviderDirs maps top-level directories in the giantswarm/releases
@@ -59,7 +52,21 @@ var (
 	pr   string
 )
 
+// checkGetter returns the most recent check run with the given name, or nil.
+type checkGetter interface {
+	GetCheck(checkName string) (*gogithub.CheckRun, error)
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == providersCommand {
+		err := runProviders(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	repo = os.Getenv("REPO")
 	pr = os.Getenv("PR")
 
@@ -90,36 +97,25 @@ func main() {
 		panic(err)
 	}
 
-	// Check if config file is present in the github repo. If present automatically add the E2E Test Suites check
-	appTestProviders := []string{}
-	configFile, ok, err := gh.GetFile(e2eTestConfigFile)
+	// Require the App E2E checks for the providers the app-test-suites
+	// pipeline selects for this PR. The vcluster check is handled separately,
+	// as successful cloud checks can substitute it.
+	suites, err := providers.LoadSuites(&gh)
 	if err != nil {
-		fmt.Println("Failed to check repo for config file")
+		fmt.Println("Failed to load app test config files")
 		panic(err)
 	}
-	if ok {
-		if repoConfig == nil {
-			repoConfig = &config.Repo{RequiredChecks: []string{}}
-		}
-
-		appTestConfigs, err := getAppTestConfigs(&gh, configFile)
-		if err != nil {
-			fmt.Println("Failed to load app test config files")
-			panic(err)
-		}
-
-		appTestProviders, err = getAppTestProviders(appTestConfigs)
-		if err != nil {
-			fmt.Println("Failed to parse app test config file")
-			panic(err)
-		}
-
-		for _, provider := range appTestProviders {
-			checkName := fmt.Sprintf("%s - %s", appTestCheckPrefix, provider)
-			if !slices.Contains(repoConfig.RequiredChecks, checkName) {
-				fmt.Printf("Adding the '%s' required check\n", checkName)
-				repoConfig.RequiredChecks = append(repoConfig.RequiredChecks, checkName)
-			}
+	release := providers.IsReleaseBranch(pullRequest.GetHead().GetRef())
+	appTestProviders := providers.Select(suites, release, nil).Providers
+	requireVcluster := slices.Contains(appTestProviders, providers.Vcluster)
+	if len(appTestProviders) > 0 && repoConfig == nil {
+		repoConfig = &config.Repo{RequiredChecks: []string{}}
+	}
+	for _, provider := range appTestProviders {
+		checkName := appTestCheckName(provider)
+		if provider != providers.Vcluster && !slices.Contains(repoConfig.RequiredChecks, checkName) {
+			fmt.Printf("Adding the '%s' required check\n", checkName)
+			repoConfig.RequiredChecks = append(repoConfig.RequiredChecks, checkName)
 		}
 	}
 
@@ -127,42 +123,30 @@ func main() {
 		fmt.Println("No repo config found, skipping checks")
 		result.AddMessage("No repo config found, skipping checks")
 	} else {
-		result.AddMessage(fmt.Sprintf("## Details for commit: `%s`\n", *pullRequest.Head.SHA))
+		result.AddMessage(fmt.Sprintf("## Details for commit: `%s`\n", pullRequest.GetHead().GetSHA()))
 
 		if len(appTestProviders) > 0 {
-			result.AddMessage(fmt.Sprintf("ℹ️ App E2E tests are required for every provider configured in `%s` and in the per-suite configs under `%s`: `%s`\n",
-				e2eTestConfigFile,
-				e2eTestSuitesDir,
+			kind := "regular PR"
+			if release {
+				kind = "Release PR"
+			}
+			result.AddMessage(fmt.Sprintf("ℹ️ App E2E tests are required for the providers selected for this %s from `%s` and the per-suite configs under `%s`: `%s`\n",
+				kind,
+				providers.ConfigFile,
+				providers.SuitesDir,
 				strings.Join(appTestProviders, "`, `"),
 			))
 		}
 
 		for _, check := range repoConfig.RequiredChecks {
 			checkRun, err := gh.GetCheck(check)
-			switch {
-			case err != nil || checkRun == nil:
+			if !checkPassed(result, check, checkRun, err) {
 				result.ChecksPassing = false
-				trigger := config.GetKnownTrigger(check)
-				if trigger != "" {
-					trigger = fmt.Sprintf(" - you can trigger it by commenting on the PR with `%s`", trigger)
-				}
-				result.AddMessage(fmt.Sprintf("⚠️ Check Run `%s` is required but wasn't found%s\n", check, trigger))
-
-			case checkRun.Conclusion == nil:
-				result.ChecksPassing = false
-				result.AddMessage(fmt.Sprintf("⚠️ Check Run `%s` is required but is still in progress\n", check))
-
-			case *checkRun.Conclusion == "success":
-				result.AddMessage(fmt.Sprintf("✅ Check Run `%s` is required and has completed successfully\n", check))
-
-			default:
-				result.ChecksPassing = false
-				trigger := config.GetKnownTrigger(check)
-				if trigger != "" {
-					trigger = fmt.Sprintf(" - you can re-trigger it by commenting on the PR with `%s`", trigger)
-				}
-				result.AddMessage(fmt.Sprintf("⚠️ Check Run `%s` is required but didn't completed successfully%s\n", check, trigger))
 			}
+		}
+
+		if requireVcluster {
+			checkVclusterAppTests(&gh, result, providers.SubstituteProviders(suites))
 		}
 	}
 
@@ -272,62 +256,85 @@ func main() {
 	}
 }
 
-// getAppTestConfigs returns the contents of every apptest config that applies to
-// the repo: the top level config (already fetched, passed in as rootConfig)
-// plus any per-suite config under e2eTestSuitesDir.
-func getAppTestConfigs(gh *github.Client, rootConfig string) ([]string, error) {
-	configs := []string{rootConfig}
-
-	suiteConfigFiles, err := gh.FindFiles(e2eTestSuitesDir, "config.yaml")
-	if err != nil {
-		return nil, err
-	}
-
-	for _, suiteConfigFile := range suiteConfigFiles {
-		contents, ok, err := gh.GetFile(suiteConfigFile)
-		if err != nil {
-			return nil, err
+// checkPassed reports whether the check run completed successfully, and adds a
+// message about its state. err is the error returned while getting it.
+func checkPassed(result *results.Result, check string, checkRun *gogithub.CheckRun, err error) bool {
+	switch {
+	case err != nil || checkRun == nil:
+		trigger := config.GetKnownTrigger(check)
+		if trigger != "" {
+			trigger = fmt.Sprintf(" - you can trigger it by commenting on the PR with `%s`", trigger)
 		}
-		if ok {
-			configs = append(configs, contents)
-		}
-	}
+		result.AddMessage(fmt.Sprintf("⚠️ Check Run `%s` is required but wasn't found%s\n", check, trigger))
+		return false
 
-	return configs, nil
+	case checkRun.Conclusion == nil:
+		result.AddMessage(fmt.Sprintf("⚠️ Check Run `%s` is required but is still in progress\n", check))
+		return false
+
+	case *checkRun.Conclusion == conclusionSuccess:
+		result.AddMessage(fmt.Sprintf("✅ Check Run `%s` is required and has completed successfully\n", check))
+		return true
+
+	default:
+		trigger := config.GetKnownTrigger(check)
+		if trigger != "" {
+			trigger = fmt.Sprintf(" - you can re-trigger it by commenting on the PR with `%s`", trigger)
+		}
+		result.AddMessage(fmt.Sprintf("⚠️ Check Run `%s` is required but didn't completed successfully%s\n", check, trigger))
+		return false
+	}
 }
 
-// getAppTestProviders returns the full set of providers a `/run app-test-suites`
-// covers for the repo: the union of the providers declared across all its
-// apptest configs, with configs declaring none falling back to the default
-// provider. This mirrors the `gather-facts` task of the app-test-suites pipeline
-// (see giantswarm/tekton-resources), so that every provider a full run would
-// produce a check for is required - not just the ones the top level config
-// happens to name, or the ones a targeted single-provider run covered.
-func getAppTestProviders(configs []string) ([]string, error) {
-	providers := []string{}
+func succeeded(checkRun *gogithub.CheckRun) bool {
+	return checkRun != nil && checkRun.GetConclusion() == conclusionSuccess
+}
 
-	for _, contents := range configs {
-		apptestConfig := &apptest.TestConfig{}
-		err := yaml.Unmarshal([]byte(contents), apptestConfig)
-		if err != nil {
-			return nil, err
-		}
+func appTestCheckName(provider string) string {
+	return fmt.Sprintf("%s - %s", appTestCheckPrefix, provider)
+}
 
-		declared := apptestConfig.Providers
-		if len(declared) == 0 {
-			declared = []string{defaultAppTestProvider}
-		}
+// checkVclusterAppTests requires the vcluster App E2E check to have completed
+// successfully. Successful App E2E checks for every substitute provider (the
+// cloud providers listed by the suites that opted into vcluster) stand in for
+// it, e.g. when grizzly is unavailable and the tests ran with `PROVIDERS=capa`.
+func checkVclusterAppTests(gh checkGetter, result *results.Result, substitutes []string) {
+	check := appTestCheckName(providers.Vcluster)
+	checkRun, err := gh.GetCheck(check)
+	if err == nil && succeeded(checkRun) {
+		result.AddMessage(fmt.Sprintf("✅ Check Run `%s` is required and has completed successfully\n", check))
+		return
+	}
 
-		for _, provider := range declared {
-			provider = strings.ToLower(strings.TrimSpace(provider))
-			if provider != "" && !slices.Contains(providers, provider) {
-				providers = append(providers, provider)
-			}
+	passed := []string{}
+	for _, provider := range substitutes {
+		substitute, err := gh.GetCheck(appTestCheckName(provider))
+		if err == nil && succeeded(substitute) {
+			passed = append(passed, provider)
 		}
 	}
-	slices.Sort(providers)
+	if len(substitutes) > 0 && len(passed) == len(substitutes) {
+		result.AddMessage(fmt.Sprintf("✅ Check Run `%s` is required and is substituted by the successful `%s` Check Runs for `%s`\n",
+			check,
+			appTestCheckPrefix,
+			strings.Join(substitutes, "`, `"),
+		))
+		return
+	}
 
-	return providers, nil
+	result.ChecksPassing = false
+	checkPassed(result, check, checkRun, err)
+	if len(substitutes) > 0 {
+		msg := fmt.Sprintf("ℹ️ Alternatively, successful `%s` Check Runs for all of `%s` substitute it - you can trigger them by commenting on the PR with `/run app-test-suites PROVIDERS=%s`",
+			appTestCheckPrefix,
+			strings.Join(substitutes, "`, `"),
+			strings.Join(substitutes, ","),
+		)
+		if len(passed) > 0 {
+			msg += fmt.Sprintf(" (passed so far: `%s`)", strings.Join(passed, "`, `"))
+		}
+		result.AddMessage(msg + "\n")
+	}
 }
 
 // checkReleaseMCTests requires that an MC creation test ("Generate MC - <provider> /
@@ -375,7 +382,7 @@ func checkReleaseMCTests(gh *github.Client, result *results.Result) {
 		if !found || !affected[provider] {
 			continue
 		}
-		if check.Conclusion != nil && *check.Conclusion == "success" {
+		if succeeded(check) {
 			result.AddMessage(fmt.Sprintf("✅ MC creation test has run successfully for updated provider `%s`\n", provider))
 			return
 		}

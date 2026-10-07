@@ -5,7 +5,10 @@ knownTriggers:
   # The per-provider "App E2E Test Suites - <provider>" checks are added
   # dynamically for repos with a ./tests/e2e/config.yaml, so this name is
   # matched by prefix and the provider is substituted into `{{suffix}}`.
-  "App E2E Test Suites": "/run app-test-suites-single PROVIDER={{suffix}}"
+  "App E2E Test Suites": "/run app-test-suites PROVIDERS={{suffix}}"
+  # On regular PRs, the app-test-suites pipeline runs the suites that opted in
+  # on vcluster by default.
+  "App E2E Test Suites - vcluster": "/run app-test-suites"
 
 repos:
   cluster-test-suites:

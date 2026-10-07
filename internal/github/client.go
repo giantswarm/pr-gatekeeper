@@ -56,8 +56,11 @@ func (c *Client) GetPR() (*github.PullRequest, error) {
 		return nil, err
 	}
 	pullRequest, _, err := c.PullRequests.Get(c.Ctx, owner, c.Repo, prNumber)
-	c.Sha = *pullRequest.Head.SHA
-	return pullRequest, err
+	if err != nil {
+		return nil, err
+	}
+	c.Sha = pullRequest.GetHead().GetSHA()
+	return pullRequest, nil
 }
 
 func (c *Client) GetPRComments() ([]*github.IssueComment, error) {
@@ -156,20 +159,29 @@ func getConclusion(pending bool) *string {
 	return &conclusion
 }
 
+// GetCheck returns the most recent check run with the given name at the PR head
+// commit, or nil if there is none. Check runs repeat when a check is rerun.
 func (c *Client) GetCheck(checkName string) (*github.CheckRun, error) {
 	checks, _, err := c.Checks.ListCheckRunsForRef(c.Ctx, owner, c.Repo, c.Sha, &github.ListCheckRunsOptions{
-		CheckName: &checkName,
+		CheckName:   &checkName,
+		ListOptions: github.ListOptions{PerPage: 100},
 	})
 	if err != nil {
 		return nil, err
 	}
-	if len(checks.CheckRuns) > 1 {
-		return nil, fmt.Errorf("too many matching check runs found")
+	return MostRecent(checks.CheckRuns), nil
+}
+
+// MostRecent returns the most recently created check run, or nil if there is
+// none. Check run IDs increase in creation order.
+func MostRecent(checkRuns []*github.CheckRun) *github.CheckRun {
+	var latest *github.CheckRun
+	for _, checkRun := range checkRuns {
+		if latest == nil || checkRun.GetID() > latest.GetID() {
+			latest = checkRun
+		}
 	}
-	if len(checks.CheckRuns) == 0 {
-		return nil, nil
-	}
-	return checks.CheckRuns[0], nil
+	return latest
 }
 
 func (c *Client) GetFile(filepath string) (string, bool, error) {
@@ -179,11 +191,11 @@ func (c *Client) GetFile(filepath string) (string, bool, error) {
 
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusNotFound {
-			fmt.Printf("'%s' doesn't exist in `%s`\n", filepath, c.Repo)
+			fmt.Fprintf(os.Stderr, "'%s' doesn't exist in `%s`\n", filepath, c.Repo)
 			return "", false, nil
 		}
 
-		fmt.Printf(" Error occured while checking for '%s' in `%s`\n", filepath, c.Repo)
+		fmt.Fprintf(os.Stderr, " Error occured while checking for '%s' in `%s`\n", filepath, c.Repo)
 		return "", true, err
 	}
 
@@ -195,10 +207,9 @@ func (c *Client) GetFile(filepath string) (string, bool, error) {
 	return body, true, nil
 }
 
-// FindFiles returns the paths of all files named name that live at any depth
-// below dir at the PR head commit, sorted. Returns no paths if dir holds no
-// such file or doesn't exist.
-func (c *Client) FindFiles(dir, name string) ([]string, error) {
+// ListFiles returns the paths of all files that live at any depth below dir at
+// the PR head commit, sorted. Returns no paths if dir doesn't exist.
+func (c *Client) ListFiles(dir string) ([]string, error) {
 	tree, resp, err := c.Git.GetTree(c.Ctx, owner, c.Repo, c.Sha, true)
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusNotFound {
@@ -207,7 +218,7 @@ func (c *Client) FindFiles(dir, name string) ([]string, error) {
 		return nil, err
 	}
 	if tree.GetTruncated() {
-		fmt.Printf("The git tree for `%s` was truncated, some '%s' files may have been missed\n", c.Repo, name)
+		fmt.Fprintf(os.Stderr, "The git tree for `%s` was truncated, some files below '%s' may have been missed\n", c.Repo, dir)
 	}
 
 	dir = strings.TrimSuffix(dir, "/") + "/"
@@ -215,10 +226,7 @@ func (c *Client) FindFiles(dir, name string) ([]string, error) {
 	var paths []string
 	for _, entry := range tree.Entries {
 		path := entry.GetPath()
-		if entry.GetType() != "blob" {
-			continue
-		}
-		if strings.HasPrefix(path, dir) && strings.HasSuffix(path, "/"+name) {
+		if entry.GetType() == "blob" && strings.HasPrefix(path, dir) {
 			paths = append(paths, path)
 		}
 	}
