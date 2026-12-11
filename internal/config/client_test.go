@@ -6,6 +6,11 @@ import (
 	"testing"
 )
 
+const (
+	githubDir = ".github/**"
+	readme    = "README.md"
+)
+
 func TestGetKnownTrigger(t *testing.T) {
 	configFile := filepath.Join("testdata", "config.yaml")
 
@@ -64,12 +69,12 @@ func TestGetIgnoredPaths(t *testing.T) {
 		{
 			name:     "repo without config uses the global paths",
 			repo:     "unknown-repo",
-			expected: []string{".github/**", "README.md"},
+			expected: []string{githubDir, readme},
 		},
 		{
 			name:     "repo config without paths uses the global paths",
 			repo:     "some-repo",
-			expected: []string{".github/**", "README.md"},
+			expected: []string{githubDir, readme},
 		},
 		{
 			name:     "repo paths override the global paths",
@@ -99,7 +104,7 @@ func TestGetIgnoredPaths(t *testing.T) {
 }
 
 func TestOnlyIgnoredFiles(t *testing.T) {
-	patterns := []string{".github/**", "README.md", "CHANGELOG.md", "docs/*.md"}
+	patterns := []string{githubDir, readme, "CHANGELOG.md", "docs/*.md"}
 
 	testCases := []struct {
 		name     string
@@ -109,7 +114,7 @@ func TestOnlyIgnoredFiles(t *testing.T) {
 	}{
 		{
 			name:     "only ignored files",
-			files:    []string{".github/workflows/ci.yaml", "README.md", "CHANGELOG.md"},
+			files:    []string{".github/workflows/ci.yaml", readme, "CHANGELOG.md"},
 			patterns: patterns,
 			expected: true,
 		},
@@ -145,7 +150,7 @@ func TestOnlyIgnoredFiles(t *testing.T) {
 		},
 		{
 			name:     "mixed ignored and other files",
-			files:    []string{"README.md", "main.go"},
+			files:    []string{readme, "main.go"},
 			patterns: patterns,
 			expected: false,
 		},
@@ -169,7 +174,7 @@ func TestOnlyIgnoredFiles(t *testing.T) {
 		},
 		{
 			name:     "no patterns",
-			files:    []string{"README.md"},
+			files:    []string{readme},
 			patterns: []string{},
 			expected: false,
 		},
