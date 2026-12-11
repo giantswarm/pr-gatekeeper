@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
 ### Added
 
 * Support `requiredProviders` and `requiredProvidersOnRelease` in apptest configs to choose which providers must pass App E2E tests on development and release PRs.
@@ -78,7 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Correctly check for the require App Test checks for each provider when ./tests/e2e/config.yaml present in repo.
 * Fix linting issues.
 
-[Unreleased]: https://github.com/giantswarm/pr-gatekeeper/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/giantswarm/pr-gatekeeper/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/giantswarm/pr-gatekeeper/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/giantswarm/pr-gatekeeper/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/giantswarm/pr-gatekeeper/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/giantswarm/pr-gatekeeper/compare/v0.2.0...v0.3.0
