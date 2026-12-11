@@ -9,6 +9,7 @@ A PR check run that ensures requirements are met before allowing PRs to be merge
 - Allow blocking PR merge by adding a `do-not-merge/hold` label on the PR
 - Force a recheck by adding a comment to a PR containing the trigger `/recheck`
 - Skip the required checks for PRs that only change ignored paths (e.g. `.github/**`, `README.md`, `CHANGELOG.md`)
+- Require the App E2E tests per provider, with separate lists for development and release PRs (see [App E2E tests](docs/app-e2e-tests.md))
 
 ## How it works
 

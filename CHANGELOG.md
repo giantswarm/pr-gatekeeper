@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+* Support `requiredProviders` and `requiredProvidersOnRelease` in apptest configs to choose which providers must pass App E2E tests on development and release PRs.
+
 ## [0.5.0] - 2026-11-26
 
 ### Added

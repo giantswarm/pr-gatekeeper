@@ -93,7 +93,7 @@ func main() {
 			strings.Join(ignoredPaths, "`, `"),
 		))
 	} else {
-		checkRequirements(&gh, result, repoConfig)
+		checkRequirements(&gh, result, repoConfig, isRelease)
 	}
 
 	// Check labels on the PR for overriding behaviour
@@ -206,9 +206,10 @@ func main() {
 
 // checkRequirements verifies the repo's required checks, including those added
 // from its apptest configs.
-func checkRequirements(gh *github.Client, result *results.Result, repoConfig *config.Repo) {
+func checkRequirements(gh *github.Client, result *results.Result, repoConfig *config.Repo, isRelease bool) {
 	// Check if config file is present in the github repo. If present automatically add the E2E Test Suites check
 	appTestProviders := []string{}
+	unknownProviders := []string{}
 	configFile, ok, err := gh.GetFile(e2eTestConfigFile)
 	if err != nil {
 		fmt.Println("Failed to check repo for config file")
@@ -225,7 +226,7 @@ func checkRequirements(gh *github.Client, result *results.Result, repoConfig *co
 			panic(err)
 		}
 
-		appTestProviders, err = getAppTestProviders(appTestConfigs)
+		appTestProviders, unknownProviders, err = getAppTestProviders(appTestConfigs, isRelease)
 		if err != nil {
 			fmt.Println("Failed to parse app test config file")
 			panic(err)
@@ -244,11 +245,21 @@ func checkRequirements(gh *github.Client, result *results.Result, repoConfig *co
 		fmt.Println("No repo config found, skipping checks")
 		result.AddMessage("No repo config found, skipping checks")
 	} else {
+		prKind := "development"
+		if isRelease {
+			prKind = "release"
+		}
 		if len(appTestProviders) > 0 {
-			result.AddMessage(fmt.Sprintf("ℹ️ App E2E tests are required for every provider configured in `%s` and in the per-suite configs under `%s`: `%s`\n",
+			result.AddMessage(fmt.Sprintf("ℹ️ App E2E tests are required on %s PRs for these providers, as configured in `%s` and in the per-suite configs under `%s`: `%s`\n",
+				prKind,
 				e2eTestConfigFile,
 				e2eTestSuitesDir,
 				strings.Join(appTestProviders, "`, `"),
+			))
+		}
+		if len(unknownProviders) > 0 {
+			result.AddMessage(fmt.Sprintf("⚠️ Ignoring required providers that aren't listed in `providers`, so no App E2E test would run for them: `%s`\n",
+				strings.Join(unknownProviders, "`, `"),
 			))
 		}
 
@@ -306,38 +317,97 @@ func getAppTestConfigs(gh *github.Client, rootConfig string) ([]string, error) {
 	return configs, nil
 }
 
-// getAppTestProviders returns the full set of providers a `/run app-test-suites`
-// covers for the repo: the union of the providers declared across all its
-// apptest configs, with configs declaring none falling back to the default
-// provider. This mirrors the `gather-facts` task of the app-test-suites pipeline
-// (see giantswarm/tekton-resources), so that every provider a full run would
-// produce a check for is required - not just the ones the top level config
-// happens to name, or the ones a targeted single-provider run covered.
-func getAppTestProviders(configs []string) ([]string, error) {
-	providers := []string{}
+// appTestConfig is the apptest config of a repo, extended with the fields
+// pr-gatekeeper uses to decide which providers must pass before merging.
+type appTestConfig struct {
+	apptest.TestConfig
+
+	// RequiredProviders are the providers that must pass on development PRs.
+	// Defaults to every provider in Providers.
+	RequiredProviders []string `json:"requiredProviders,omitempty"`
+	// RequiredProvidersOnRelease are the providers that must pass on release
+	// PRs. Defaults to every provider in Providers.
+	RequiredProvidersOnRelease []string `json:"requiredProvidersOnRelease,omitempty"`
+}
+
+// getAppTestProviders returns the providers whose App E2E Test Suites check is
+// required for the PR.
+//
+// The providers the e2e tests run on are the union of `providers` across all
+// the repo's apptest configs, with configs declaring none falling back to the
+// default provider. This mirrors the `gather-facts` task of the app-test-suites
+// pipeline (see giantswarm/tekton-resources). Of those, `requiredProviders`
+// (development PRs) or `requiredProvidersOnRelease` (release PRs) select which
+// ones are required; a config that doesn't set the list (or sets it empty)
+// requires all of its own providers. Required providers that no config runs
+// are returned as unknown, as their check would never be reported.
+//
+// The app-test-suites pipeline applies the same rules to pick the providers a
+// `/run app-test-suites` without an explicit provider triggers.
+func getAppTestProviders(configs []string, isRelease bool) (required []string, unknown []string, err error) {
+	all := []string{}
+	wanted := []string{}
 
 	for _, contents := range configs {
-		apptestConfig := &apptest.TestConfig{}
-		err := yaml.Unmarshal([]byte(contents), apptestConfig)
+		cfg := &appTestConfig{}
+		err := yaml.Unmarshal([]byte(contents), cfg)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
-		declared := apptestConfig.Providers
-		if len(declared) == 0 {
-			declared = []string{defaultAppTestProvider}
+		providers := normalizeProviders(cfg.Providers)
+		if len(providers) == 0 {
+			providers = []string{defaultAppTestProvider}
 		}
 
-		for _, provider := range declared {
-			provider = strings.ToLower(strings.TrimSpace(provider))
-			if provider != "" && !slices.Contains(providers, provider) {
-				providers = append(providers, provider)
-			}
+		cfgWanted := cfg.RequiredProviders
+		if isRelease {
+			cfgWanted = cfg.RequiredProvidersOnRelease
+		}
+		cfgWanted = normalizeProviders(cfgWanted)
+		if len(cfgWanted) == 0 {
+			cfgWanted = providers
+		}
+
+		for _, provider := range providers {
+			all = appendUnique(all, provider)
+		}
+		for _, provider := range cfgWanted {
+			wanted = appendUnique(wanted, provider)
 		}
 	}
-	slices.Sort(providers)
 
-	return providers, nil
+	required = []string{}
+	unknown = []string{}
+	for _, provider := range wanted {
+		if slices.Contains(all, provider) {
+			required = append(required, provider)
+		} else {
+			unknown = append(unknown, provider)
+		}
+	}
+	slices.Sort(required)
+	slices.Sort(unknown)
+
+	return required, unknown, nil
+}
+
+func normalizeProviders(providers []string) []string {
+	normalized := []string{}
+	for _, provider := range providers {
+		provider = strings.ToLower(strings.TrimSpace(provider))
+		if provider != "" {
+			normalized = appendUnique(normalized, provider)
+		}
+	}
+	return normalized
+}
+
+func appendUnique(list []string, item string) []string {
+	if slices.Contains(list, item) {
+		return list
+	}
+	return append(list, item)
 }
 
 var (
