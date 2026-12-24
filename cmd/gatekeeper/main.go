@@ -9,6 +9,7 @@ import (
 	"time"
 
 	apptest "github.com/giantswarm/apptest-framework/v5/pkg/config"
+	gogithub "github.com/google/go-github/v93/github"
 	"k8s.io/apimachinery/pkg/util/yaml"
 
 	"github.com/giantswarm/pr-gatekeeper/internal/config"
@@ -93,7 +94,7 @@ func main() {
 			strings.Join(ignoredPaths, "`, `"),
 		))
 	} else {
-		checkRequirements(&gh, result, repoConfig, isRelease)
+		checkRequirements(&gh, result, repoConfig, isRelease, ignoredPaths)
 	}
 
 	// Check labels on the PR for overriding behaviour
@@ -206,7 +207,7 @@ func main() {
 
 // checkRequirements verifies the repo's required checks, including those added
 // from its apptest configs.
-func checkRequirements(gh *github.Client, result *results.Result, repoConfig *config.Repo, isRelease bool) {
+func checkRequirements(gh *github.Client, result *results.Result, repoConfig *config.Repo, isRelease bool, ignoredPaths []string) {
 	// Check if config file is present in the github repo. If present automatically add the E2E Test Suites check
 	appTestProviders := []string{}
 	unknownProviders := []string{}
@@ -265,6 +266,16 @@ func checkRequirements(gh *github.Client, result *results.Result, repoConfig *co
 
 		for _, check := range repoConfig.RequiredChecks {
 			checkRun, err := gh.GetCheck(check)
+			if err == nil && checkRun == nil && !isRelease {
+				sha := ""
+				checkRun, sha, err = findEarlierCheck(gh, check, ignoredPaths)
+				if err != nil {
+					fmt.Printf("Failed to look for '%s' on earlier commits: %s\n", check, err)
+				}
+				if checkRun != nil {
+					result.AddMessage(fmt.Sprintf("ℹ️ Using the result of `%s` from commit `%s`, only files matching the ignored paths were changed since\n", check, sha))
+				}
+			}
 			switch {
 			case err != nil || checkRun == nil:
 				result.ChecksPassing = false
@@ -291,6 +302,47 @@ func checkRequirements(gh *github.Client, result *results.Result, repoConfig *co
 			}
 		}
 	}
+}
+
+// earlierCommits gives access to the commits of a PR before its head commit.
+type earlierCommits interface {
+	GetEarlierCommits() ([]string, error)
+	GetFilesChangedSince(sha string) ([]string, bool, error)
+	GetCheckAt(checkName, sha string) (*gogithub.CheckRun, error)
+}
+
+// findEarlierCheck returns the newest run of a check on an earlier commit of
+// the PR, and that commit, as long as only ignored files changed since. It
+// returns nil if there is none.
+func findEarlierCheck(gh earlierCommits, check string, ignoredPaths []string) (*gogithub.CheckRun, string, error) {
+	if len(ignoredPaths) == 0 {
+		return nil, "", nil
+	}
+
+	shas, err := gh.GetEarlierCommits()
+	if err != nil {
+		return nil, "", err
+	}
+
+	for _, sha := range shas {
+		files, ok, err := gh.GetFilesChangedSince(sha)
+		if err != nil {
+			return nil, "", err
+		}
+		// No files means that the content is the same, e.g. after an empty commit.
+		if !ok || (len(files) > 0 && !config.OnlyIgnoredFiles(files, ignoredPaths)) {
+			return nil, "", nil
+		}
+
+		checkRun, err := gh.GetCheckAt(check, sha)
+		if err != nil {
+			return nil, "", err
+		}
+		if checkRun != nil {
+			return checkRun, sha, nil
+		}
+	}
+	return nil, "", nil
 }
 
 // getAppTestConfigs returns the contents of every apptest config that applies to

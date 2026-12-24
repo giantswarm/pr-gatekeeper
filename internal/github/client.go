@@ -15,6 +15,8 @@ import (
 
 const (
 	owner = "giantswarm"
+	// maxComparedFiles is the most files GitHub lists when comparing commits.
+	maxComparedFiles = 300
 )
 
 var (
@@ -119,6 +121,58 @@ func (c *Client) GetChangedFiles() ([]string, error) {
 	return files, nil
 }
 
+// GetEarlierCommits returns the SHAs of the PR's commits before the head
+// commit, newest first.
+func (c *Client) GetEarlierCommits() ([]string, error) {
+	prNumber, err := strconv.Atoi(c.PR)
+	if err != nil {
+		return nil, err
+	}
+
+	var shas []string
+	opts := &github.ListOptions{PerPage: 100}
+	for {
+		commits, resp, err := c.PullRequests.ListCommits(c.Ctx, owner, c.Repo, prNumber, opts)
+		if err != nil {
+			return nil, err
+		}
+		for _, commit := range commits {
+			if commit.GetSHA() != c.Sha {
+				shas = append(shas, commit.GetSHA())
+			}
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+	slices.Reverse(shas)
+	return shas, nil
+}
+
+// GetFilesChangedSince returns the files that differ between the given commit
+// and the PR head. It returns false if GitHub can't tell all of them, or if the
+// PR head isn't based on the commit.
+func (c *Client) GetFilesChangedSince(sha string) ([]string, bool, error) {
+	comparison, _, err := c.Repositories.CompareCommits(c.Ctx, owner, c.Repo, sha, c.Sha, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	if comparison.GetStatus() != "ahead" || len(comparison.Files) >= maxComparedFiles {
+		return nil, false, nil
+	}
+
+	var files []string
+	for _, f := range comparison.Files {
+		files = append(files, f.GetFilename())
+		// Renamed files also touch their old path
+		if f.GetPreviousFilename() != "" {
+			files = append(files, f.GetPreviousFilename())
+		}
+	}
+	return files, true, nil
+}
+
 func (c *Client) AddCheck(pending bool, msg string) error {
 	status := "in_progress"
 	summary := "🚧 PR currently blocked from merging\n\n" + imageHTML
@@ -153,7 +207,13 @@ func getConclusion(pending bool) *string {
 }
 
 func (c *Client) GetCheck(checkName string) (*github.CheckRun, error) {
-	checks, _, err := c.Checks.ListCheckRunsForRef(c.Ctx, owner, c.Repo, c.Sha, &github.ListCheckRunsOptions{
+	return c.GetCheckAt(checkName, c.Sha)
+}
+
+// GetCheckAt returns the check run with the given name of a commit, or nil if
+// the commit has none.
+func (c *Client) GetCheckAt(checkName, sha string) (*github.CheckRun, error) {
+	checks, _, err := c.Checks.ListCheckRunsForRef(c.Ctx, owner, c.Repo, sha, &github.ListCheckRunsOptions{
 		CheckName: &checkName,
 	})
 	if err != nil {

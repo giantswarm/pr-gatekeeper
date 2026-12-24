@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/google/go-github/v93/github"
 )
 
 const (
@@ -169,6 +172,138 @@ func TestFindSkipTrigger(t *testing.T) {
 			got := findSkipTrigger(tc.candidates, lastCommit)
 			if got != tc.want {
 				t.Errorf("findSkipTrigger() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+type fakeCommits struct {
+	shas []string
+	// files maps a commit to the files changed since, a missing one can't be compared.
+	files  map[string][]string
+	checks map[string]string
+	err    error
+}
+
+func (f fakeCommits) GetEarlierCommits() ([]string, error) {
+	return f.shas, f.err
+}
+
+func (f fakeCommits) GetFilesChangedSince(sha string) ([]string, bool, error) {
+	files, ok := f.files[sha]
+	return files, ok, nil
+}
+
+func (f fakeCommits) GetCheckAt(_, sha string) (*github.CheckRun, error) {
+	conclusion, ok := f.checks[sha]
+	if !ok {
+		return nil, nil
+	}
+	return &github.CheckRun{Conclusion: &conclusion}, nil
+}
+
+func TestFindEarlierCheck(t *testing.T) {
+	const (
+		newer   = "newer"
+		older   = "older"
+		success = "success"
+		failure = "failure"
+	)
+	ignored := []string{"docs/**", "CHANGELOG.md"}
+
+	testCases := []struct {
+		name               string
+		commits            fakeCommits
+		ignoredPaths       []string
+		expectedSha        string
+		expectedConclusion string
+		expectErr          bool
+	}{
+		{
+			name: "only ignored files changed since the tested commit",
+			commits: fakeCommits{
+				shas:   []string{newer},
+				files:  map[string][]string{newer: {"CHANGELOG.md", "docs/a.md"}},
+				checks: map[string]string{newer: success},
+			},
+			ignoredPaths:       ignored,
+			expectedSha:        newer,
+			expectedConclusion: success,
+		},
+		{
+			name: "another file changed since the tested commit",
+			commits: fakeCommits{
+				shas:   []string{newer},
+				files:  map[string][]string{newer: {"CHANGELOG.md", "main.go"}},
+				checks: map[string]string{newer: success},
+			},
+			ignoredPaths: ignored,
+		},
+		{
+			name: "an untested commit in between",
+			commits: fakeCommits{
+				shas:   []string{newer, older},
+				files:  map[string][]string{newer: {"CHANGELOG.md"}, older: {"CHANGELOG.md", "docs/a.md"}},
+				checks: map[string]string{older: success},
+			},
+			ignoredPaths:       ignored,
+			expectedSha:        older,
+			expectedConclusion: success,
+		},
+		{
+			name: "the newest result counts, not an older success",
+			commits: fakeCommits{
+				shas:   []string{newer, older},
+				files:  map[string][]string{newer: {"CHANGELOG.md"}, older: {"CHANGELOG.md"}},
+				checks: map[string]string{newer: failure, older: success},
+			},
+			ignoredPaths:       ignored,
+			expectedSha:        newer,
+			expectedConclusion: failure,
+		},
+		{
+			name: "no difference to the tested commit",
+			commits: fakeCommits{
+				shas:   []string{newer},
+				files:  map[string][]string{newer: nil},
+				checks: map[string]string{newer: success},
+			},
+			ignoredPaths:       ignored,
+			expectedSha:        newer,
+			expectedConclusion: success,
+		},
+		{
+			name: "commits that can't be compared",
+			commits: fakeCommits{
+				shas:   []string{newer},
+				checks: map[string]string{newer: success},
+			},
+			ignoredPaths: ignored,
+		},
+		{
+			name: "no ignored paths",
+			commits: fakeCommits{
+				shas:   []string{newer},
+				files:  map[string][]string{newer: nil},
+				checks: map[string]string{newer: success},
+			},
+		},
+		{
+			name:         "commits can't be listed",
+			commits:      fakeCommits{err: errors.New("failed")},
+			ignoredPaths: ignored,
+			expectErr:    true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkRun, sha, err := findEarlierCheck(tc.commits, "E2E Test Suites", tc.ignoredPaths)
+			if (err != nil) != tc.expectErr {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if sha != tc.expectedSha || checkRun.GetConclusion() != tc.expectedConclusion {
+				t.Errorf("expected '%s' from '%s', got '%s' from '%s'", tc.expectedConclusion, tc.expectedSha, checkRun.GetConclusion(), sha)
 			}
 		})
 	}

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+* Use the check result of an earlier commit if only ignored files changed since, so that e.g. a changelog fix doesn't need another E2E run.
+
+### Changed
+
+* Require the checks for changes to `.circleci/**` and the Makefiles in `cluster-test-suites`, they build the test binaries.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added
