@@ -38,6 +38,29 @@ repos:
   cluster-test-suites:
     requiredChecks:
       - "E2E Test Suites"
+    # The global list without `.circleci/**` and the Makefiles, which build the
+    # test binaries.
+    ignoredPaths:
+      - ".github/**"
+      - ".cursor/**"
+      - ".claude/**"
+      - ".agents/**"
+      - "docs/**"
+      - "README.md"
+      - "CHANGELOG.md"
+      - "CLAUDE.md"
+      - "AGENTS.md"
+      - "CONTRIBUTING.md"
+      - "SECURITY.md"
+      - "CODEOWNERS"
+      - "LICENSE"
+      - "DCO"
+      - "renovate.json5"
+      - ".gitignore"
+      - ".nancy-ignore"
+      - ".nancy-ignore.generated"
+      - ".pre-commit-config.yaml"
+      - ".yamllint.yaml"
 
   cluster-aws:
     requiredChecks:
