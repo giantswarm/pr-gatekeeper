@@ -9,7 +9,7 @@ import (
 	"time"
 
 	apptest "github.com/giantswarm/apptest-framework/v5/pkg/config"
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 	"k8s.io/apimachinery/pkg/util/yaml"
 
 	"github.com/giantswarm/pr-gatekeeper/internal/config"
